@@ -807,13 +807,23 @@
             },
             {
         name: '🔍 استعلام ثبت احوال',
-        desc: 'استعلام خودکار ثبت احوال / شناسهٔ یکتا برای همهٔ دانش‌آموزان',
-        color: '#00bcd4',
-        action: function() {
-        closeDrawer();
-          estelamSabtAhvalTool();
-        }
-     }
+                desc: 'استعلام خودکار ثبت احوال / شناسهٔ یکتا برای همهٔ دانش‌آموزان',
+                color: '#00bcd4',
+                action: function() {
+                    closeDrawer();
+                    estelamSabtAhvalTool();
+                }
+            },
+            // 👇 ابزار ۱۷ — جدید
+            {
+                name: '📮 استعلام کد پستی',
+                desc: 'استعلام گروهی کد پستی دانش‌آموزان از طریق API با ذخیره‌سازی خودکار',
+                color: '#8b5cf6',
+                action: function() {
+                    closeDrawer();
+                    postalCodeEstelamTool();
+                }
+            }
         ];
 
         // ==================== مرتب‌سازی بر اساس ترتیب ذخیره‌شده ====================
@@ -12003,6 +12013,476 @@ function estelamSabtAhvalTool() {
 
         updateStats();
         updatePanelButtons();
+    }
+
+    createPanel();
+}
+	// ==================== ابزار ۱۷: استعلام کد پستی (API) ====================
+function postalCodeEstelamTool() {
+    if (document.getElementById('postalPanel')) {
+        document.getElementById('postalPanel').remove();
+    }
+    if (typeof cleanupAllPanels === 'function') cleanupAllPanels();
+
+    let isRunning = false;
+    let stopRequested = false;
+    let currentResults = [];
+    let currentClassName = '';
+
+    const RETRIES = 3;
+    const RETRY_DELAY = 3000;
+    const STUDENT_DELAY = 500;
+    const STORAGE_PREFIX = 'sida_postal_v1_';
+
+    function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+    function escapeHtml(text) {
+        var div = document.createElement('div');
+        div.appendChild(document.createTextNode(text || ''));
+        return div.innerHTML;
+    }
+
+    // ===== ذخیره‌سازی =====
+    function getStorageKey(className) {
+        return STORAGE_PREFIX + String(className || '').replace(/[^\w\u0600-\u06FF]/g, '_');
+    }
+    function slimResult(r) {
+        return {
+            student: {
+                id: r.student.id,
+                nationalCode: r.student.nationalCode,
+                firstName: r.student.firstName,
+                lastName: r.student.lastName,
+                homePostalCode: r.student.homePostalCode,
+                homeAddress: r.student.homeAddress
+            },
+            status: r.status,
+            message: r.message,
+            address: r.address,
+            compare: r.compare
+        };
+    }
+    function loadStoredResults(className) {
+        try {
+            var raw = localStorage.getItem(getStorageKey(className));
+            return raw ? JSON.parse(raw) : [];
+        } catch(e) { return []; }
+    }
+    function saveResults(className, results) {
+        try {
+            var slim = results.map(slimResult);
+            localStorage.setItem(getStorageKey(className), JSON.stringify(slim));
+        } catch(e) {
+            console.warn('⚠️ خطا در ذخیره‌سازی:', e);
+        }
+    }
+    function clearStoredResults(className) {
+        try { localStorage.removeItem(getStorageKey(className)); } catch(e) {}
+    }
+
+    // ===== توابع API =====
+    function getToken() {
+        try { var t = sessionStorage.getItem('token'); if (t) return t; } catch(e) {}
+        try { var t2 = localStorage.getItem('token'); if (t2) return t2; } catch(e) {}
+        return null;
+    }
+    function getClientId() {
+        try { var c1 = localStorage.getItem('pages-client-id'); if (c1) return c1; } catch(e) {}
+        try { var c2 = sessionStorage.getItem('pages-client-id'); if (c2) return c2; } catch(e) {}
+        return 'mt1ag7vh-f9qt51vf-is5kslgz-am182rru-3pu0h0ne';
+    }
+    function getGridFilter() {
+        try {
+            var el = document.querySelector('.k-grid');
+            if (!el) return null;
+            var g = $(el).data('kendoGrid');
+            return g ? g.dataSource.filter() : null;
+        } catch(e) { return null; }
+    }
+    function getClassNameFromDropdown() {
+        for (let label of document.querySelectorAll('label')) {
+            if (label.textContent.includes('نام کلاس')) {
+                let p = label.parentElement;
+                if (p) {
+                    let sel = p.querySelector('select');
+                    if (sel) {
+                        let o = sel.options[sel.selectedIndex];
+                        if (o && o.textContent.trim()) return o.textContent.trim();
+                    }
+                    let inp = p.querySelector('input[type="text"]:not([type="hidden"])');
+                    if (inp && inp.value.trim()) return inp.value.trim();
+                }
+            }
+        }
+        return document.title.trim() || 'کلاس نامشخص';
+    }
+
+    // ===== دریافت لیست دانش‌آموزان =====
+    async function fetchAllStudents() {
+        const pageSize = 500;
+        let page = 1, all = [], hasMore = true;
+        const token = getToken();
+        if (!token) { showStatus('❌ توکن پیدا نشد', 'error'); return []; }
+        const clientId = getClientId();
+        const gridFilter = getGridFilter();
+
+        while (hasMore && !stopRequested) {
+            try {
+                let body = { take: pageSize, skip: (page-1)*pageSize, page, pageSize, sort: [{field:'id',dir:'asc'}] };
+                if (gridFilter) body.filter = gridFilter;
+                let res = await fetch('/api/Student/GetStudentInfo', {
+                    method: 'POST', credentials: 'include',
+                    headers: {
+                        'Content-Type': 'application/json; charset=utf-8',
+                        'Accept': 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'Authorization': 'Bearer ' + token,
+                        'client-id': clientId
+                    },
+                    body: JSON.stringify(body)
+                });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                let json = await res.json();
+                let items = (json.data && json.data.data) || json.data || [];
+                if (!items.length) { hasMore = false; break; }
+                all = all.concat(items);
+                showStatus('📥 دریافت شد: ' + all.length, 'info');
+                if (items.length < pageSize) hasMore = false;
+                else page++;
+                await sleep(100);
+            } catch(e) {
+                showStatus('❌ خطای دریافت لیست: ' + e.message, 'error');
+                hasMore = false;
+            }
+        }
+        return all;
+    }
+
+    // ===== استعلام کد پستی =====
+    async function estelamPostalCode(student) {
+        const token = getToken(), clientId = getClientId();
+        const headers = {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Accept': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            'Authorization': 'Bearer ' + token,
+            'client-id': clientId
+        };
+
+        const postal = String(student.homePostalCode || '').trim();
+        if (!/^\d{10}$/.test(postal)) {
+            return { status: 'no_postal', message: 'کد پستی نامعتبر', address: '' };
+        }
+
+        const payload = Object.assign({}, student, {
+            studentId: student.id,
+            postalCode: postal
+        });
+
+        let lastMsg = '';
+
+        for (let attempt = 1; attempt <= RETRIES; attempt++) {
+            if (stopRequested) return { status: 'stopped', message: 'متوقف شد', address: '' };
+
+            try {
+                let res = await fetch('/api/SchoolAddress/EstelamPostalCode', {
+                    method: 'POST', credentials: 'include', headers,
+                    body: JSON.stringify(payload)
+                });
+                let json = await res.json();
+
+                if (json.resultCode === 0 && json.data) {
+                    return { status: 'success', message: 'استعلام موفق', address: json.data };
+                }
+
+                lastMsg = (json.failures && json.failures[0]) || 'خطای نامشخص';
+                let isOpError = /خطا در اجرای عملیات/.test(lastMsg);
+
+                if (isOpError && attempt >= 2) {
+                    return { status: 'op_error', message: lastMsg, address: '' };
+                }
+                if (attempt < RETRIES) await sleep(RETRY_DELAY);
+            } catch(e) {
+                lastMsg = e.message;
+                if (attempt < RETRIES) await sleep(RETRY_DELAY);
+            }
+        }
+
+        let isQueued = /در صف استعلام/.test(lastMsg);
+        return {
+            status: isQueued ? 'queued_timeout' : 'error',
+            message: lastMsg || 'تلاش‌ها ناموفق',
+            address: ''
+        };
+    }
+
+    // ===== مقایسه آدرس‌ها =====
+    function normalizeText(s) {
+        if (!s) return '';
+        return String(s)
+            .replace(/[يى]/g, 'ی').replace(/ك/g, 'ک')
+            .replace(/[\u064B-\u065F\u0670]/g, '')
+            .replace(/[،,؛;\.\-_\/\\\(\)\[\]]/g, ' ')
+            .replace(/\s+/g, ' ').trim();
+    }
+    function compareAddresses(registered, estelam) {
+        const a = normalizeText(registered).split(' ').filter(w => w.length >= 3);
+        const b = normalizeText(estelam).split(' ').filter(w => w.length >= 3);
+        if (!a.length || !b.length) return { match: false, score: 0 };
+        const setB = new Set(b);
+        const common = a.filter(w => setB.has(w));
+        const score = Math.round((common.length / Math.max(a.length, b.length)) * 100);
+        return { match: common.length >= 2 && score >= 25, score };
+    }
+
+    // ===== فایل Word =====
+    function generateWordFile(className, results) {
+        if (!results.length) { alert('❌ داده‌ای نیست'); return; }
+
+        let h = '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">';
+        h += '<head><meta charset="UTF-8"><!--[if gte mso 9]><xml><w:WordDocument><w:View>Print</w:View></w:WordDocument></xml><![endif]-->';
+        h += '<style>@page{size:A4 landscape;margin:1cm;} body{font-family:"B Nazanin","Tahoma",sans-serif;direction:rtl;font-size:11pt;}';
+        h += 'h2,h3{text-align:center;margin:8px 0;} table{border-collapse:collapse;width:100%;}';
+        h += 'th{background:#d0d0d0;border:1px solid #000;padding:6px;font-weight:bold;text-align:center;}';
+        h += 'td{border:1px solid #000;padding:5px 6px;} .ok{background:#d4edda;} .fail{background:#f8d7da;} .warn{background:#fff3cd;}</style>';
+        h += '</head><body>';
+
+        const ok = results.filter(r => r.status === 'success').length;
+        const fail = results.filter(r => r.status !== 'success' && r.status !== 'no_postal').length;
+        const noP = results.filter(r => r.status === 'no_postal').length;
+
+        h += '<h2>گزارش استعلام کد پستی</h2>';
+        h += '<h3>' + escapeHtml(className) + ' | تعداد: ' + results.length + '</h3>';
+        h += '<div style="text-align:center;margin:10px 0;">✅ موفق: <b>' + ok + '</b> | ❌ ناموفق: <b>' + fail + '</b> | ⚠️ بدون کد: <b>' + noP + '</b></div>';
+
+        h += '<table><thead><tr>';
+        h += '<th style="width:30px;">ردیف</th><th style="width:140px;">نام و نام خانوادگی</th>';
+        h += '<th style="width:90px;">کد ملی</th><th style="width:75px;">کد پستی</th>';
+        h += '<th>آدرس ثبت‌شده</th><th>آدرس استعلام‌شده</th>';
+        h += '<th style="width:90px;">وضعیت</th><th style="width:70px;">تطابق</th>';
+        h += '</tr></thead><tbody>';
+
+        results.forEach((r, i) => {
+            const cls = r.status === 'success' ? 'ok' : (r.status === 'no_postal' ? 'warn' : 'fail');
+            h += '<tr class="' + cls + '">';
+            h += '<td style="text-align:center;">' + (i+1) + '</td>';
+            h += '<td>' + escapeHtml((r.student.lastName || '') + '، ' + (r.student.firstName || '')) + '</td>';
+            h += '<td style="text-align:center;font-family:monospace;">' + escapeHtml(String(r.student.nationalCode || '')) + '</td>';
+            h += '<td style="text-align:center;font-family:monospace;">' + escapeHtml(r.student.homePostalCode || '—') + '</td>';
+            h += '<td style="font-size:9pt;">' + escapeHtml(r.student.homeAddress || '—') + '</td>';
+            h += '<td style="font-size:9pt;">' + escapeHtml(r.address || '—') + '</td>';
+            h += '<td style="text-align:center;font-size:9pt;">' + escapeHtml(r.message || '') + '</td>';
+            h += '<td style="text-align:center;">' + (r.compare ? (r.compare.match ? '✅ ' : '⚠️ ') + r.compare.score + '%' : '—') + '</td>';
+            h += '</tr>';
+        });
+        h += '</tbody></table></body></html>';
+
+        let blob = new Blob([h], { type: 'application/msword;charset=utf-8' });
+        let link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = 'استعلام_کدپستی_' + className.replace(/[^\w\s\u0600-\u06FF]/g, '').replace(/\s+/g, '_') + '.doc';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    }
+
+    // ===== نمایش وضعیت =====
+    function showStatus(text, type) {
+        let el = document.getElementById('postalStatus');
+        if (!el) return;
+        el.textContent = text;
+        el.style.color = type === 'error' ? '#dc2626' : type === 'success' ? '#16a34a' : type === 'info' ? '#2563eb' : '#666';
+    }
+    function updateStats(results) {
+        let stats = document.getElementById('postalStats');
+        if (!stats) return;
+        let ok = results.filter(r => r.status === 'success').length;
+        let fail = results.filter(r => r.status !== 'success' && r.status !== 'no_postal').length;
+        let noP = results.filter(r => r.status === 'no_postal').length;
+        stats.innerHTML = '<span style="color:#16a34a;">✅ ' + ok + '</span>' +
+                          '<span style="color:#666;margin:0 6px;">|</span>' +
+                          '<span style="color:#dc2626;">❌ ' + fail + '</span>' +
+                          '<span style="color:#666;margin:0 6px;">|</span>' +
+                          '<span style="color:#f59e0b;">⚠️ ' + noP + '</span>';
+    }
+
+    // ===== پنل =====
+    function createPanel() {
+        var panel = document.createElement('div');
+        panel.id = 'postalPanel';
+        panel.style.cssText = 'position:fixed;top:20px;left:20px;background:#ffffff;border:2px solid #8b5cf6;border-radius:12px;padding:14px 16px;width:320px;max-width:95vw;z-index:999999;box-shadow:0 4px 20px rgba(0,0,0,0.25);font-family:Tahoma,sans-serif;direction:rtl;font-size:15px;color:#1a1d2e;';
+
+        panel.innerHTML =
+            '<div id="postalHeader" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;padding-bottom:10px;border-bottom:2px solid #8b5cf6;cursor:move;user-select:none;">' +
+                '<strong style="color:#7c3aed;font-size:17px;">📮 استعلام کد پستی</strong>' +
+                '<button id="postalClose" style="background:none;border:none;cursor:pointer;font-size:20px;color:#999;padding:0 4px;">✕</button>' +
+            '</div>' +
+            '<div style="background:#f8f7ff;padding:12px;border-radius:8px;margin-bottom:12px;text-align:center;border:1px solid #e5e0f5;">' +
+                '<div id="postalStats" style="font-size:18px;font-weight:bold;color:#666;">✅ 0 | ❌ 0 | ⚠️ 0</div>' +
+                '<div id="postalStatus" style="font-size:13px;color:#666;margin-top:8px;">آماده شروع...</div>' +
+            '</div>' +
+            '<div style="display:flex;gap:8px;margin-bottom:10px;">' +
+                '<button id="postalRun" style="background:#8b5cf6;color:white;border:none;padding:12px;border-radius:6px;cursor:pointer;font-family:inherit;font-weight:bold;flex:1;font-size:15px;">📊 شروع استعلام</button>' +
+                '<button id="postalStop" style="background:#dc2626;color:white;border:none;padding:12px 16px;border-radius:6px;cursor:pointer;font-family:inherit;font-weight:bold;display:none;font-size:15px;">⛔</button>' +
+            '</div>' +
+            '<button id="postalDownload" style="width:100%;background:#16a34a;color:white;border:none;padding:12px;border-radius:6px;cursor:pointer;font-family:inherit;font-weight:bold;margin-bottom:8px;font-size:15px;">📥 دانلود گزارش Word</button>' +
+            '<button id="postalReset" style="width:100%;background:#ffffff;color:#666;border:1px solid #d0d0d0;padding:9px;border-radius:6px;cursor:pointer;font-family:inherit;font-size:14px;">🔄 پاک کردن نتایج</button>';
+
+        document.body.appendChild(panel);
+
+        // Drag
+        var header = document.getElementById('postalHeader');
+        var p1=0,p2=0,p3=0,p4=0;
+        header.onmousedown = function(e) {
+            e = e || window.event; e.preventDefault();
+            p3 = e.clientX; p4 = e.clientY;
+            window.addEventListener('mouseup', closeDrag);
+            window.addEventListener('mousemove', dragMove);
+        };
+        function dragMove(e) {
+            e = e || window.event; e.preventDefault();
+            p1 = p3 - e.clientX; p2 = p4 - e.clientY;
+            p3 = e.clientX; p4 = e.clientY;
+            panel.style.top = (panel.offsetTop - p2) + 'px';
+            panel.style.left = (panel.offsetLeft - p1) + 'px';
+        }
+        function closeDrag() {
+            window.removeEventListener('mouseup', closeDrag);
+            window.removeEventListener('mousemove', dragMove);
+        }
+
+        // بارگذاری اولیه از حافظه
+        (function initFromStorage() {
+            try {
+                let initClass = getClassNameFromDropdown();
+                if (initClass && initClass !== 'کلاس نامشخص') {
+                    let stored = loadStoredResults(initClass);
+                    if (stored.length > 0) {
+                        currentClassName = initClass;
+                        currentResults = stored;
+                        updateStats(stored);
+                        let ok = stored.filter(r => r.status === 'success').length;
+                        showStatus('📂 ' + stored.length + ' نتیجه ذخیره‌شده (' + ok + ' موفق) — آماده ادامه', 'info');
+                    }
+                }
+            } catch(e) {}
+        })();
+
+        document.getElementById('postalClose').onclick = function() {
+            stopRequested = true;
+            isRunning = false;
+            panel.remove();
+        };
+
+        document.getElementById('postalRun').onclick = async function() {
+            if (isRunning) { showStatus('⚠️ در حال اجراست', 'error'); return; }
+
+            const className = getClassNameFromDropdown();
+            currentClassName = className;
+
+            let prevResults = loadStoredResults(className);
+            let doneCodes = new Set(
+                prevResults.filter(r => r.status === 'success')
+                    .map(r => String(r.student.nationalCode))
+            );
+
+            isRunning = true; stopRequested = false;
+            document.getElementById('postalRun').disabled = true;
+            document.getElementById('postalRun').style.opacity = '0.6';
+            document.getElementById('postalStop').style.display = 'block';
+
+            currentResults = prevResults.filter(r => r.status === 'success');
+            updateStats(currentResults);
+
+            try {
+                showStatus('⏳ دریافت لیست دانش‌آموزان...', 'info');
+                let students = await fetchAllStudents();
+                if (stopRequested) { showStatus('⏹️ متوقف شد', 'error'); return; }
+                if (!students.length) { showStatus('❌ دانش‌آموزی یافت نشد', 'error'); return; }
+
+                let orderMap = new Map();
+                students.forEach((s, i) => orderMap.set(String(s.nationalCode), i));
+
+                let toProcess = students.filter(s => !doneCodes.has(String(s.nationalCode)));
+                let skipped = students.length - toProcess.length;
+
+                if (toProcess.length === 0) {
+                    currentResults.sort((a, b) => (orderMap.get(String(a.student.nationalCode)) ?? 999999) - (orderMap.get(String(b.student.nationalCode)) ?? 999999));
+                    saveResults(className, currentResults);
+                    updateStats(currentResults);
+                    showStatus('✅ همه ' + students.length + ' دانش‌آموز قبلاً انجام شده', 'success');
+                    return;
+                }
+
+                if (skipped > 0) {
+                    showStatus('📂 ادامه از ' + skipped + '/' + students.length + ' — ' + toProcess.length + ' باقی‌مانده', 'info');
+                    await sleep(1500);
+                } else {
+                    showStatus('📊 شروع استعلام ' + toProcess.length + ' دانش‌آموز...', 'info');
+                }
+
+                for (let i = 0; i < toProcess.length; i++) {
+                    if (stopRequested) break;
+                    let s = toProcess[i];
+                    showStatus('🔄 ' + (i+1) + '/' + toProcess.length + ' — ' + (s.lastName || '') + '، ' + (s.firstName || ''), 'info');
+                    let r = await estelamPostalCode(s);
+                    let compare = null;
+                    if (r.status === 'success' && r.address) {
+                        compare = compareAddresses(s.homeAddress || '', r.address);
+                    }
+                    currentResults.push({ student: s, status: r.status, message: r.message, address: r.address, compare: compare });
+                    updateStats(currentResults);
+                    saveResults(className, currentResults);
+                    if (i < toProcess.length - 1) await sleep(STUDENT_DELAY);
+                }
+
+                currentResults.sort((a, b) => (orderMap.get(String(a.student.nationalCode)) ?? 999999) - (orderMap.get(String(b.student.nationalCode)) ?? 999999));
+                saveResults(className, currentResults);
+                updateStats(currentResults);
+
+                if (stopRequested) showStatus('⏹️ متوقف شد — ' + currentResults.length + ' ذخیره شد', 'error');
+                else {
+                    let ok = currentResults.filter(r => r.status === 'success').length;
+                    showStatus('✅ کامل شد — ' + ok + '/' + currentResults.length + ' موفق', 'success');
+                }
+            } catch(e) {
+                console.error(e);
+                showStatus('❌ خطا: ' + e.message, 'error');
+            } finally {
+                isRunning = false;
+                document.getElementById('postalRun').disabled = false;
+                document.getElementById('postalRun').style.opacity = '1';
+                document.getElementById('postalStop').style.display = 'none';
+            }
+        };
+
+        document.getElementById('postalStop').onclick = function() {
+            stopRequested = true;
+            showStatus('⏹️ در حال توقف... (نتایج تا اینجا ذخیره شد)', 'error');
+        };
+
+        document.getElementById('postalDownload').onclick = function() {
+            let className = currentClassName || getClassNameFromDropdown();
+            let results = currentResults.length ? currentResults : loadStoredResults(className);
+            if (!results.length) { alert('❌ ابتدا استعلام را اجرا کن!'); return; }
+            generateWordFile(className, results);
+        };
+
+        document.getElementById('postalReset').onclick = function() {
+            let className = currentClassName || getClassNameFromDropdown();
+            let stored = loadStoredResults(className);
+            if (!stored.length && !currentResults.length) {
+                alert('چیزی برای پاک کردن وجود ندارد');
+                return;
+            }
+            if (confirm('همه نتایج ذخیره‌شده برای «' + className + '» پاک شود؟\n(استعلام از ابتدا شروع خواهد شد)')) {
+                clearStoredResults(className);
+                currentResults = [];
+                updateStats(currentResults);
+                showStatus('🗑️ نتایج پاک شد — آماده شروع از اول', 'info');
+            }
+        };
     }
 
     createPanel();
