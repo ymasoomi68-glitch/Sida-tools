@@ -14,24 +14,16 @@
 
 (function() {
     'use strict';
-// ==================== ابزار مستقل: ثبت نمرات توصیفی ====================
-(function gradeRegisterStandalone() {
-    'use strict';
 
-    // امن‌سازی: فقط اگر cleanupAllPanels در محیط اصلی وجود داشت از آن استفاده کن
-    function cleanupAllPanels() {
-        try {
-            if (typeof window.__origCleanupAllPanels === 'function') {
-                window.__origCleanupAllPanels();
-            }
-        } catch(e) {}
-        // حذف پنل‌های شناخته‌شدهٔ خودمان
-        ['gradePanel'].forEach(id => {
-            const el = document.getElementById(id);
+    // امن‌سازی: اگر cleanupAllPanels خارجی نبود، بی‌صدا نادیده بگیر
+    if (typeof cleanupAllPanels !== 'function') {
+        window.cleanupAllPanels = function() {
+            const el = document.getElementById('gradePanel');
             if (el) el.remove();
-        });
+        };
     }
 
+    // ==================== ابزار ۱۳: ثبت نمرات توصیفی ====================
     function gradeRegisterTool() {
         if (document.getElementById('gradePanel')) {
             document.getElementById('gradePanel').remove();
@@ -428,7 +420,8 @@
         createPanel();
     }
 
-    // اجرا
+    // اجرای ابزار
     gradeRegisterTool();
     console.log('✅ ابزار ثبت نمرات توصیفی (نسخهٔ مستقل) اجرا شد.');
+
 })();
