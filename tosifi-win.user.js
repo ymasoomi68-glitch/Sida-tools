@@ -14,7 +14,6 @@
 
 (function() {
     'use strict';
-
 // ==================== ابزار مستقل: ثبت نمرات توصیفی ====================
 (function gradeRegisterStandalone() {
     'use strict';
