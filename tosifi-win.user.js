@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         📝 ثبت نمرات توصیفی (ابزار سیدا)
 // @namespace    http://tampermonkey.net/
-// @version      1.1
+// @version      1.2
 // @description  ثبت خودکار نمرات توصیفی دانش‌آموزان بر اساس پایه و درس — از پایه اول تا ششم
 // @author       یوسف معصومی
 // @match        https://sida.medu.ir/*
@@ -346,57 +346,182 @@
             if (panel) panel.style.display = 'block';
         }
 
-        // ==================== 🆕 آیکون شناور (دکمهٔ باز کردن منو) ====================
-        function createToggleButton() {
-            if (document.getElementById('gradeToggleBtn')) return;
+       // ==================== 🆕 آیکون شناور (با درگ + ذخیره‌سازی موقعیت) ====================
+function createToggleButton() {
+    if (document.getElementById('gradeToggleBtn')) return;
 
-            const btn = document.createElement('div');
-            btn.id = 'gradeToggleBtn';
-            btn.innerHTML = '📝 ثبت نمرات توصیفی';
-            btn.title = 'باز کردن منوی انتخاب پایه';
-            btn.style.cssText = `
-                position: fixed;
-                bottom: 20px;
-                left: 20px;
-                padding: 10px 18px;
-                background: linear-gradient(135deg, #0f4c81, #1a5f9e);
-                color: white;
-                border-radius: 25px;
-                cursor: pointer;
-                z-index: 999998;
-                font-family: Tahoma, sans-serif;
-                font-size: 14px;
-                font-weight: bold;
-                box-shadow: 0 4px 15px rgba(15, 76, 129, 0.4);
-                user-select: none;
-                transition: all 0.2s;
-                border: 2px solid white;
-                display: flex;
-                align-items: center;
-                gap: 6px;
-            `;
+    const STORAGE_KEY = 'sida_gradeToggleBtn_pos_v1';
 
-            btn.onmouseover = function() {
-                this.style.transform = 'translateY(-2px)';
-                this.style.boxShadow = '0 6px 20px rgba(15, 76, 129, 0.6)';
-            };
-            btn.onmouseout = function() {
-                this.style.transform = 'translateY(0)';
-                this.style.boxShadow = '0 4px 15px rgba(15, 76, 129, 0.4)';
-            };
+    // بارگذاری موقعیت ذخیره‌شده
+    function loadPosition() {
+        try {
+            const raw = localStorage.getItem(STORAGE_KEY);
+            if (!raw) return null;
+            const pos = JSON.parse(raw);
+            if (typeof pos.left === 'number' && typeof pos.top === 'number') {
+                return pos;
+            }
+        } catch (e) {}
+        return null;
+    }
 
-            btn.onclick = function() {
-                const panel = document.getElementById('gradePanel');
-                if (panel) {
-                    panel.remove();
-                } else {
-                    createPanel();
-                }
-            };
+    // ذخیرهٔ موقعیت
+    function savePosition(left, top) {
+        try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify({ left, top }));
+        } catch (e) {
+            console.warn('⚠️ خطا در ذخیره‌سازی موقعیت آیکون:', e);
+        }
+    }
 
-            document.body.appendChild(btn);
+    // محدود کردن به داخل صفحه (تا آیکون از صفحه بیرون نره)
+    function clampPosition(left, top, w, h) {
+        const maxLeft = Math.max(0, window.innerWidth - w);
+        const maxTop = Math.max(0, window.innerHeight - h);
+        return {
+            left: Math.max(0, Math.min(maxLeft, left)),
+            top: Math.max(0, Math.min(maxTop, top))
+        };
+    }
+
+    const btn = document.createElement('div');
+    btn.id = 'gradeToggleBtn';
+    btn.innerHTML = '📝 ثبت نمرات توصیفی';
+    btn.title = 'باز کردن منوی انتخاب پایه (برای جابه‌جایی، بکش)';
+    btn.style.cssText = `
+        position: fixed;
+        bottom: 20px;
+        left: 20px;
+        padding: 10px 18px;
+        background: linear-gradient(135deg, #0f4c81, #1a5f9e);
+        color: white;
+        border-radius: 25px;
+        cursor: pointer;
+        z-index: 999998;
+        font-family: Tahoma, sans-serif;
+        font-size: 14px;
+        font-weight: bold;
+        box-shadow: 0 4px 15px rgba(15, 76, 129, 0.4);
+        user-select: none;
+        transition: all 0.2s;
+        border: 2px solid white;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    `;
+
+    btn.onmouseover = function() {
+        if (btn.dataset.dragging === 'true') return;
+        this.style.transform = 'translateY(-2px)';
+        this.style.boxShadow = '0 6px 20px rgba(15, 76, 129, 0.6)';
+    };
+    btn.onmouseout = function() {
+        if (btn.dataset.dragging === 'true') return;
+        this.style.transform = 'translateY(0)';
+        this.style.boxShadow = '0 4px 15px rgba(15, 76, 129, 0.4)';
+    };
+
+    // ==================== درگ آیکون ====================
+    let didDrag = false;
+
+    btn.onmousedown = function(e) {
+        if (e.button !== 0) return; // فقط کلیک چپ
+        e.preventDefault();
+        e.stopPropagation();
+
+        didDrag = false;
+        btn.dataset.dragging = 'true';
+        btn.style.transition = 'none';
+        btn.style.cursor = 'grabbing';
+
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const rect = btn.getBoundingClientRect();
+        const initLeft = rect.left;
+        const initTop = rect.top;
+
+        // 🔑 سوییچ به حالت left/top برای درگ نرم (بدون پرش)
+        btn.style.left = initLeft + 'px';
+        btn.style.top = initTop + 'px';
+        btn.style.bottom = 'auto';
+        btn.style.transform = 'none';
+
+        function onMove(ev) {
+            const dx = ev.clientX - startX;
+            const dy = ev.clientY - startY;
+
+            // 🔑 آستانهٔ ۵ پیکسل — کمتر از این = کلیک، نه درگ
+            if (!didDrag && Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
+            didDrag = true;
+
+            const clamped = clampPosition(initLeft + dx, initTop + dy, btn.offsetWidth, btn.offsetHeight);
+            btn.style.left = clamped.left + 'px';
+            btn.style.top = clamped.top + 'px';
         }
 
+        function onUp() {
+            document.removeEventListener('mousemove', onMove);
+            document.removeEventListener('mouseup', onUp);
+            btn.style.cursor = 'pointer';
+            btn.style.transition = 'all 0.2s';
+
+            // اگر درگ انجام شد، موقعیت جدید را ذخیره کن
+            if (didDrag) {
+                const finalRect = btn.getBoundingClientRect();
+                savePosition(Math.round(finalRect.left), Math.round(finalRect.top));
+            }
+
+            // کمی تأخیر تا click بعدی هم didDrag را ببیند
+            setTimeout(() => {
+                btn.dataset.dragging = 'false';
+            }, 0);
+        }
+
+        document.addEventListener('mousemove', onMove);
+        document.addEventListener('mouseup', onUp);
+    };
+
+    // ==================== کلیک → باز/بسته کردن پنل ====================
+    btn.onclick = function() {
+        if (didDrag) {
+            // اگر درگ شده بود، کلیک را نادیده بگیر و ریست کن
+            didDrag = false;
+            return;
+        }
+        const panel = document.getElementById('gradePanel');
+        if (panel) {
+            panel.remove();
+        } else {
+            createPanel();
+        }
+    };
+
+    document.body.appendChild(btn);
+
+    // ==================== بازیابی موقعیت ذخیره‌شده ====================
+    const saved = loadPosition();
+    if (saved) {
+        // بعد از اضافه شدن به DOM، ابعاد واقعی رو داریم
+        const clamped = clampPosition(saved.left, saved.top, btn.offsetWidth, btn.offsetHeight);
+        btn.style.left = clamped.left + 'px';
+        btn.style.top = clamped.top + 'px';
+        btn.style.bottom = 'auto';
+        btn.style.transform = 'none';
+    }
+
+    // ==================== مدیریت تغییر اندازهٔ پنجره ====================
+    window.addEventListener('resize', function() {
+        const r = btn.getBoundingClientRect();
+        // فقط اگر موقعیت ذخیره‌شده در حال استفاده است
+        if (btn.style.bottom === 'auto' || saved) {
+            const clamped = clampPosition(r.left, r.top, btn.offsetWidth, btn.offsetHeight);
+            if (clamped.left !== r.left || clamped.top !== r.top) {
+                btn.style.left = clamped.left + 'px';
+                btn.style.top = clamped.top + 'px';
+            }
+        }
+    });
+}
         // ==================== پنل انتخاب پایه (درگ اصلاح‌شده) ====================
         function createPanel() {
             let old = document.getElementById('gradePanel');
