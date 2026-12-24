@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         📝 ثبت نمرات توصیفی (ابزار سیدا)
 // @namespace    http://tampermonkey.net/
-// @version      1.0
+// @version      1.1
 // @description  ثبت خودکار نمرات توصیفی دانش‌آموزان بر اساس پایه و درس — از پایه اول تا ششم
 // @author       یوسف معصومی
 // @match        https://sida.medu.ir/*
@@ -15,7 +15,7 @@
 (function() {
     'use strict';
 
-    // امن‌سازی: اگر cleanupAllPanels خارجی نبود، بی‌صدا نادیده بگیر
+    // گارد امنیتی cleanupAllPanels
     if (typeof cleanupAllPanels !== 'function') {
         window.cleanupAllPanels = function() {
             const el = document.getElementById('gradePanel');
@@ -346,6 +346,58 @@
             if (panel) panel.style.display = 'block';
         }
 
+        // ==================== 🆕 آیکون شناور (دکمهٔ باز کردن منو) ====================
+        function createToggleButton() {
+            if (document.getElementById('gradeToggleBtn')) return;
+
+            const btn = document.createElement('div');
+            btn.id = 'gradeToggleBtn';
+            btn.innerHTML = '📝 ثبت نمرات توصیفی';
+            btn.title = 'باز کردن منوی انتخاب پایه';
+            btn.style.cssText = `
+                position: fixed;
+                bottom: 20px;
+                left: 20px;
+                padding: 10px 18px;
+                background: linear-gradient(135deg, #0f4c81, #1a5f9e);
+                color: white;
+                border-radius: 25px;
+                cursor: pointer;
+                z-index: 999998;
+                font-family: Tahoma, sans-serif;
+                font-size: 14px;
+                font-weight: bold;
+                box-shadow: 0 4px 15px rgba(15, 76, 129, 0.4);
+                user-select: none;
+                transition: all 0.2s;
+                border: 2px solid white;
+                display: flex;
+                align-items: center;
+                gap: 6px;
+            `;
+
+            btn.onmouseover = function() {
+                this.style.transform = 'translateY(-2px)';
+                this.style.boxShadow = '0 6px 20px rgba(15, 76, 129, 0.6)';
+            };
+            btn.onmouseout = function() {
+                this.style.transform = 'translateY(0)';
+                this.style.boxShadow = '0 4px 15px rgba(15, 76, 129, 0.4)';
+            };
+
+            btn.onclick = function() {
+                const panel = document.getElementById('gradePanel');
+                if (panel) {
+                    panel.remove();
+                } else {
+                    createPanel();
+                }
+            };
+
+            document.body.appendChild(btn);
+        }
+
+        // ==================== پنل انتخاب پایه (درگ اصلاح‌شده) ====================
         function createPanel() {
             let old = document.getElementById('gradePanel');
             if (old) old.remove();
@@ -372,26 +424,42 @@
 
             document.body.appendChild(panel);
 
+            // ==================== درگ اصلاح‌شده — بدون پرش ====================
             const header = document.getElementById('gradePanelHeader');
-            let pos1=0,pos2=0,pos3=0,pos4=0;
+            let dragStartX = 0, dragStartY = 0;
+            let initialLeft = 0, initialTop = 0;
+            let hasDragged = false;
+
             header.onmousedown = function(e) {
                 e.preventDefault();
-                pos3 = e.clientX;
-                pos4 = e.clientY;
-                document.onmouseup = () => {
+                hasDragged = false;
+                dragStartX = e.clientX;
+                dragStartY = e.clientY;
+
+                // 🔑 رفع پرش: ثبت موقعیت بصری فعلی با getBoundingClientRect
+                const rect = panel.getBoundingClientRect();
+                initialLeft = rect.left;
+                initialTop = rect.top;
+
+                document.onmouseup = function() {
                     document.onmouseup = null;
                     document.onmousemove = null;
                 };
                 document.onmousemove = function(e) {
                     e.preventDefault();
-                    pos1 = pos3 - e.clientX;
-                    pos2 = pos4 - e.clientY;
-                    pos3 = e.clientX;
-                    pos4 = e.clientY;
-                    panel.style.top = (panel.offsetTop - pos2) + "px";
-                    panel.style.left = (panel.offsetLeft - pos1) + "px";
-                    panel.style.bottom = 'auto';
+                    const dx = e.clientX - dragStartX;
+                    const dy = e.clientY - dragStartY;
+
+                    // 🔑 آستانه: حرکت کمتر از ۵ پیکسل = کلیک، نه درگ
+                    if (!hasDragged && Math.abs(dx) < 5 && Math.abs(dy) < 5) {
+                        return;
+                    }
+                    hasDragged = true;
+
                     panel.style.transform = 'none';
+                    panel.style.left = (initialLeft + dx) + 'px';
+                    panel.style.top = (initialTop + dy) + 'px';
+                    panel.style.bottom = 'auto';
                 };
             };
 
@@ -417,11 +485,12 @@
             panel.addEventListener('click', e => e.stopPropagation());
         }
 
-        createPanel();
+        // اجرای آیکون شناور (به‌جای باز کردن مستقیم پنل)
+        createToggleButton();
     }
 
     // اجرای ابزار
     gradeRegisterTool();
-    console.log('✅ ابزار ثبت نمرات توصیفی (نسخهٔ مستقل) اجرا شد.');
+    console.log('✅ ابزار ثبت نمرات توصیفی (نسخهٔ 1.1) اجرا شد.');
 
 })();
